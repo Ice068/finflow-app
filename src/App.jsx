@@ -123,7 +123,9 @@ export default function App() {
             <Database className="w-3.5 h-3.5 text-emerald-500" />
             <span>
               {dbStatus === 'sqlite'
-                ? 'SQLite DB เชื่อมต่อแล้ว'
+                ? data.storageMode === 'turso'
+                  ? 'Turso SQLite (Cloud ถาวร)'
+                  : 'SQLite DB เชื่อมต่อแล้ว'
                 : dbStatus === 'loading'
                 ? 'กำลังโหลดฐานข้อมูล...'
                 : 'เชื่อมต่อ SQLite ไม่สำเร็จ'}

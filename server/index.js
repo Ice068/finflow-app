@@ -2,7 +2,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { db, DB_PATH, getFullState, clearAllData } from './db.js'
+import { db, DB_PATH, IS_TURSO, initDatabase, getFullState, clearAllData } from './db.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DIST_DIR = path.resolve(__dirname, '../dist')
@@ -83,6 +83,8 @@ function getTodayISO() {
   return local.toISOString().split('T')[0]
 }
 
+await initDatabase()
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
@@ -99,34 +101,38 @@ const server = http.createServer(async (req, res) => {
   try {
     // Health check
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, db: 'sqlite', path: DB_PATH })
+      return sendJson(res, 200, {
+        ok: true,
+        db: IS_TURSO ? 'turso-sqlite' : 'local-sqlite',
+        path: IS_TURSO ? 'turso-cloud' : DB_PATH,
+      })
     }
 
     // Full state
     if (req.method === 'GET' && pathname === '/api/state') {
-      return sendJson(res, 200, getFullState())
+      return sendJson(res, 200, await getFullState())
     }
 
     // Update initial balance
     if (req.method === 'PUT' && pathname === '/api/settings/initial-balance') {
       const body = await readBody(req)
       const val = Math.max(0, Number(body.amount) || 0)
-      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(
-        'initialBalance',
-        String(val)
-      )
-      return sendJson(res, 200, getFullState())
+      await db.execute({
+        sql: 'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+        args: ['initialBalance', String(val)],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     // Update Gemini API key
     if (req.method === 'PUT' && pathname === '/api/settings/gemini-key') {
       const body = await readBody(req)
       const key = String(body.geminiApiKey || '').trim()
-      db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(
-        'geminiApiKey',
-        key
-      )
-      return sendJson(res, 200, getFullState())
+      await db.execute({
+        sql: 'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
+        args: ['geminiApiKey', key],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     // Extra incomes
@@ -139,16 +145,20 @@ const server = http.createServer(async (req, res) => {
       }
       const id = `inc-${Date.now()}`
       const date = body.date || getTodayISO()
-      db.prepare(
-        'INSERT INTO extra_incomes (id, title, amount, date, created_at) VALUES (?, ?, ?, ?, ?)'
-      ).run(id, title, amount, date, Date.now())
-      return sendJson(res, 201, getFullState())
+      await db.execute({
+        sql: 'INSERT INTO extra_incomes (id, title, amount, date, created_at) VALUES (?, ?, ?, ?, ?)',
+        args: [id, title, amount, date, Date.now()],
+      })
+      return sendJson(res, 201, await getFullState())
     }
 
     const incomeMatch = pathname.match(/^\/api\/incomes\/([^/]+)$/)
     if (req.method === 'DELETE' && incomeMatch) {
-      db.prepare('DELETE FROM extra_incomes WHERE id = ?').run(decodeURIComponent(incomeMatch[1]))
-      return sendJson(res, 200, getFullState())
+      await db.execute({
+        sql: 'DELETE FROM extra_incomes WHERE id = ?',
+        args: [decodeURIComponent(incomeMatch[1])],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     // Expenses
@@ -163,16 +173,20 @@ const server = http.createServer(async (req, res) => {
       const category = String(body.category || 'other')
       const date = body.date || getTodayISO()
       const note = String(body.note || '').trim()
-      db.prepare(
-        'INSERT INTO expenses (id, title, amount, category, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run(id, title, amount, category, date, note, Date.now())
-      return sendJson(res, 201, getFullState())
+      await db.execute({
+        sql: 'INSERT INTO expenses (id, title, amount, category, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        args: [id, title, amount, category, date, note, Date.now()],
+      })
+      return sendJson(res, 201, await getFullState())
     }
 
     const expenseMatch = pathname.match(/^\/api\/expenses\/([^/]+)$/)
     if (req.method === 'DELETE' && expenseMatch) {
-      db.prepare('DELETE FROM expenses WHERE id = ?').run(decodeURIComponent(expenseMatch[1]))
-      return sendJson(res, 200, getFullState())
+      await db.execute({
+        sql: 'DELETE FROM expenses WHERE id = ?',
+        args: [decodeURIComponent(expenseMatch[1])],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     // Wishlist
@@ -187,10 +201,11 @@ const server = http.createServer(async (req, res) => {
       const id = `wish-${Date.now()}`
       const priority = String(body.priority || 'medium')
       const note = String(body.note || '').trim()
-      db.prepare(
-        'INSERT INTO wishlist (id, title, target_price, saved_amount, priority, note, purchased, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)'
-      ).run(id, title, targetPrice, Math.min(savedAmount, targetPrice), priority, note, Date.now())
-      return sendJson(res, 201, getFullState())
+      await db.execute({
+        sql: 'INSERT INTO wishlist (id, title, target_price, saved_amount, priority, note, purchased, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)',
+        args: [id, title, targetPrice, Math.min(savedAmount, targetPrice), priority, note, Date.now()],
+      })
+      return sendJson(res, 201, await getFullState())
     }
 
     const wishSaveMatch = pathname.match(/^\/api\/wishlist\/([^/]+)\/save$/)
@@ -198,11 +213,21 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(wishSaveMatch[1])
       const body = await readBody(req)
       const delta = Number(body.delta)
-      const item = db.prepare('SELECT target_price, saved_amount FROM wishlist WHERE id = ?').get(id)
+      const itemRes = await db.execute({
+        sql: 'SELECT target_price, saved_amount FROM wishlist WHERE id = ?',
+        args: [id],
+      })
+      const item = itemRes.rows[0]
       if (!item) return sendJson(res, 404, { error: 'Not found' })
-      const next = Math.max(0, Math.min(item.target_price, item.saved_amount + (delta || 0)))
-      db.prepare('UPDATE wishlist SET saved_amount = ? WHERE id = ?').run(next, id)
-      return sendJson(res, 200, getFullState())
+      const next = Math.max(
+        0,
+        Math.min(Number(item.target_price), Number(item.saved_amount) + (delta || 0))
+      )
+      await db.execute({
+        sql: 'UPDATE wishlist SET saved_amount = ? WHERE id = ?',
+        args: [next, id],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     const wishPurchaseMatch = pathname.match(/^\/api\/wishlist\/([^/]+)\/purchase$/)
@@ -210,45 +235,52 @@ const server = http.createServer(async (req, res) => {
       const id = decodeURIComponent(wishPurchaseMatch[1])
       const body = await readBody(req)
       const recordAsExpense = body.recordAsExpense !== false
-      const item = db.prepare('SELECT * FROM wishlist WHERE id = ?').get(id)
+      const itemRes = await db.execute({
+        sql: 'SELECT * FROM wishlist WHERE id = ?',
+        args: [id],
+      })
+      const item = itemRes.rows[0]
       if (!item) return sendJson(res, 404, { error: 'Not found' })
       if (!item.purchased) {
-        db.exec('BEGIN')
-        try {
-          db.prepare('UPDATE wishlist SET purchased = 1, saved_amount = target_price WHERE id = ?').run(id)
-          if (recordAsExpense) {
-            db.prepare(
-              'INSERT INTO expenses (id, title, amount, category, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-            ).run(
+        const stmts = [
+          {
+            sql: 'UPDATE wishlist SET purchased = 1, saved_amount = target_price WHERE id = ?',
+            args: [id],
+          },
+        ]
+        if (recordAsExpense) {
+          stmts.push({
+            sql: 'INSERT INTO expenses (id, title, amount, category, date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            args: [
               `exp-${Date.now()}`,
               `ซื้อตามเป้า: ${item.title}`,
-              item.target_price,
+              Number(item.target_price),
               'shopping',
               getTodayISO(),
               item.note || 'ทำเครื่องหมายว่าซื้อแล้วจากรายการที่อยากซื้อ',
-              Date.now()
-            )
-          }
-          db.exec('COMMIT')
-        } catch (err) {
-          db.exec('ROLLBACK')
-          throw err
+              Date.now(),
+            ],
+          })
         }
+        await db.batch(stmts, 'write')
       }
-      return sendJson(res, 200, getFullState())
+      return sendJson(res, 200, await getFullState())
     }
 
     const wishDeleteMatch = pathname.match(/^\/api\/wishlist\/([^/]+)$/)
     if (req.method === 'DELETE' && wishDeleteMatch) {
-      db.prepare('DELETE FROM wishlist WHERE id = ?').run(decodeURIComponent(wishDeleteMatch[1]))
-      return sendJson(res, 200, getFullState())
+      await db.execute({
+        sql: 'DELETE FROM wishlist WHERE id = ?',
+        args: [decodeURIComponent(wishDeleteMatch[1])],
+      })
+      return sendJson(res, 200, await getFullState())
     }
 
     // Reset
     if (req.method === 'POST' && pathname === '/api/reset') {
       const body = await readBody(req)
-      clearAllData(Boolean(body.withSample))
-      return sendJson(res, 200, getFullState())
+      await clearAllData(Boolean(body.withSample))
+      return sendJson(res, 200, await getFullState())
     }
 
     // Serve built React SPA for non-API GET requests
@@ -265,7 +297,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`FinFlow server running on http://${HOST}:${PORT}`)
-  console.log(`SQLite DB file: ${DB_PATH}`)
+  console.log(`Database mode: ${IS_TURSO ? 'Turso Cloud SQLite (persistent)' : `Local SQLite (${DB_PATH})`}`)
   if (HAS_DIST) {
     console.log(`Serving production frontend from: ${DIST_DIR}`)
   }
